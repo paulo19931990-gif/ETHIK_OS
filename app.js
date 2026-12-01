@@ -918,7 +918,7 @@ let ultimoResultadoIntegridadeMidias = null;
 let ultimoResumoDiagnostico = '';
 const thumbnailsEmCriacao = new Set();
 
-const APP_VERSION = 115;
+const APP_VERSION = 116;
 const LOGIN_PROFILE_PHOTO_KEY = 'app_profile_photo';
 const STORAGE_GUARD_KEY = 'multi_os_storage_guard_v105';
 const STORAGE_PROBE_KEY = '__multi_os_storage_probe_v105';
@@ -5317,9 +5317,38 @@ async function construirPDFBytes(onProgressCallback) {
         cy += 6; docOS.text(`${cb('cbGarantia_'+id)} EQUIPAMENTO EM GARANTIA`, 15, cy); docOS.text(`${cb('cbMontagemSala_'+id)} MONTAGEM SALA`, 80, cy); docOS.text(`${cb('cbServExterno_'+id)} SERV EXTERNO`, 145, cy);
         cy += 6; docOS.text(`${cb('cbContrato_'+id)} CONTRATO`, 15, cy); docOS.text(`${cb('cbQualificacao_'+id)} QUALIFICAÇÃO`, 80, cy); docOS.text(`${cb('cbServicoGarantia_'+id)} SERVIÇO EM GARANTIA`, 145, cy);
         docOS.setFontSize(9);
-        cy += 8; docOS.setFont("helvetica", "bold"); docOS.text("DESCRIÇÃO", 15, cy); docOS.setFont("helvetica", "normal"); cy += 4; 
-        docOS.autoTable({ startY: cy, margin: { left: 15, right: 15, top: margemTopoSegura, bottom: 20 }, body: [[getVal('descricao', id) || ' ']], theme: 'plain', styles: { lineWidth: 0.2, lineColor: [150, 150, 150], textColor: [0, 0, 0], fontSize: 9, cellPadding: 4, valign: 'middle' } });
-        cy = docOS.lastAutoTable.finalY + 8; if (cy > 270) { docOS.addPage(); cy = margemTopoSegura; }
+        // v116: a descrição não usa mais autoTable. Em alguns Androids/PDF viewers,
+        // o autoTable podia aplicar espaçamento irregular entre caracteres em linhas longas.
+        // Normalizamos somente caracteres invisíveis e desenhamos o texto diretamente no jsPDF.
+        const descricaoPdf = String(getVal('descricao', id) || ' ')
+            .normalize('NFC')
+            .replace(/\u00A0/g, ' ')
+            .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+            .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+            .replace(/\r\n?/g, '\n');
+        docOS.setFont("helvetica", "normal");
+        const larguraDescricao = 172;
+        const linhasDescricao = [];
+        descricaoPdf.split('\n').forEach(paragrafo => {
+            const limpo = String(paragrafo || '');
+            if (!limpo) linhasDescricao.push('');
+            else linhasDescricao.push(...docOS.splitTextToSize(limpo, larguraDescricao));
+        });
+        const alturaLinhaDescricao = 4.2;
+        const alturaCaixaDescricao = Math.max(10, 8 + (Math.max(1, linhasDescricao.length) * alturaLinhaDescricao));
+        if (cy + 12 + alturaCaixaDescricao > 270) { docOS.addPage(); cy = margemTopoSegura; }
+        cy += 8;
+        docOS.setFont("helvetica", "bold"); docOS.text("DESCRIÇÃO", 15, cy);
+        docOS.setFont("helvetica", "normal"); cy += 4;
+        docOS.setDrawColor(150,150,150); docOS.setLineWidth(0.2);
+        docOS.rect(15, cy, 180, alturaCaixaDescricao);
+        let yDescricao = cy + 5.2;
+        for (const linha of (linhasDescricao.length ? linhasDescricao : [' '])) {
+            docOS.text(linha || ' ', 19, yDescricao);
+            yDescricao += alturaLinhaDescricao;
+        }
+        cy += alturaCaixaDescricao + 8;
+        if (cy > 270) { docOS.addPage(); cy = margemTopoSegura; }
         docOS.setFont("helvetica", "bold"); docOS.text("PEÇAS", 15, cy); cy+=4; let tb = []; const pRows = b.querySelectorAll('.peca-row-item');
         for(let i=0; i<pRows.length; i+=2) { let r1=pRows[i], r2=pRows[i+1]; let r1q=r1.querySelector('.q').value, r1n=r1.querySelector('.n').value, r1c=r1.querySelector('.c').value; let r2q=r2?r2.querySelector('.q').value:'', r2n=r2?r2.querySelector('.n').value:'', r2c=r2?r2.querySelector('.c').value:''; if(r1q||r1n||r1c||r2q||r2n||r2c) tb.push([r1q, r1n, r1c, '', r2q, r2n, r2c]); }
         if(tb.length===0) tb.push(['','','','','','','']);
