@@ -11,7 +11,7 @@
     <meta http-equiv="Expires" content="0">
     
     <!-- Link para o MANIFESTO e ÍCONES CORRIGIDOS -->
-    <link rel="manifest" href="./manifest.json?v=116">
+    <link rel="manifest" href="./manifest.json?v=118">
     <link rel="icon" type="image/png" href="./icon-192.png">
     <link rel="apple-touch-icon" href="./icon-192.png">
     
@@ -54,7 +54,7 @@
                 location.reload();
             });
 
-            navigator.serviceWorker.register('./sw.js?v=116').then(reg => {
+            navigator.serviceWorker.register('./sw.js?v=118').then(reg => {
                 const oferecerAtualizacao = worker => {
                     if (!worker || !navigator.serviceWorker.controller || workerJaOferecido === worker) return;
                     workerJaOferecido = worker;
@@ -93,7 +93,7 @@
         });
     </script>
     
-    <link rel="stylesheet" href="style.css?v=116">
+    <link rel="stylesheet" href="style.css?v=118">
 
     <!-- v81: tema claro/escuro consistente + Histórico; sem alterar PDF ou dados -->
     <style id="multiOsThemeStyles">
@@ -613,7 +613,7 @@
                     </div>
                     <div><div class="login-brand-title">Multi-OS <span style="color:#60a5fa">PRO</span></div><div class="login-brand-sub">Enterprise</div></div>
                 </div>
-                <span class="login-version">v116</span>
+                <span class="login-version">v118</span>
             </div>
 
             <div class="login-avatar-wrap">
@@ -858,10 +858,15 @@
                     <div class="diag-card"><div class="diag-label">Estado atual</div><div id="diagEstadoAtual" class="diag-value">—</div></div>
                     <div class="diag-card"><div class="diag-label">Conectividade</div><div id="diagConectividade" class="diag-value">—</div></div>
                     <div class="diag-card"><div class="diag-label">Banco de Horas</div><div id="diagBancoHoras" class="diag-value">—</div></div>
+                    <div class="diag-card"><div class="diag-label">Pendências de salvamento</div><div id="diagPendencias" class="diag-value">—</div></div>
                 </div>
                 <div class="diag-section">
                     <div class="diag-section-title">Integridade das mídias</div>
                     <div id="diagIntegridadeLista" class="diag-list"><div>Verificando...</div></div>
+                </div>
+                <div class="diag-section">
+                    <div class="diag-section-title">Pendências de salvamento</div>
+                    <div id="diagPendenciasLista" class="diag-list"><div>Verificando...</div></div>
                 </div>
                 <div class="diag-section">
                     <div class="diag-section-title">Últimos erros registrados</div>
@@ -1299,8 +1304,8 @@
     </div>
 
     <!-- Modelos de checklist fixos + banco de peças + aplicação -->
-    <script src="checklists/checklists.js?v=116"></script>
-    <script src="bancoPecas.js?v=116"></script>
-    <script src="app.js?v=116"></script>
+    <script src="checklists/checklists.js?v=118"></script>
+    <script src="bancoPecas.js?v=118"></script>
+    <script src="app.js?v=118"></script>
 </body>
 </html>

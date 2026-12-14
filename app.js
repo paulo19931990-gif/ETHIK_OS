@@ -918,17 +918,24 @@ let ultimoResultadoIntegridadeMidias = null;
 let ultimoResumoDiagnostico = '';
 const thumbnailsEmCriacao = new Set();
 
-const APP_VERSION = 116;
+const APP_VERSION = 118;
 const LOGIN_PROFILE_PHOTO_KEY = 'app_profile_photo';
 const STORAGE_GUARD_KEY = 'multi_os_storage_guard_v105';
 const STORAGE_PROBE_KEY = '__multi_os_storage_probe_v105';
 let criacaoSenhaComDadosAutorizada = false;
 let historicoCarregamentoSeq = 0;
+// v117: campos críticos recebem proteção redundante para não desaparecerem ao reabrir uma O.S.
+let kmTotalAlteradoPeloUsuario = false;
+let assinaturaTecnicoAlteradaPeloUsuario = false;
+let assinaturaClienteAlteradaPeloUsuario = false;
+const CRITICAL_DOC_PREFIX = 'critical_doc_v117_';
 const PDF_PREVIEW_ECONOMICO_BYTES = 10 * 1024 * 1024; // 10 MB: muda apenas a forma de visualizar
 const PDF_PREVIEW_ECONOMICO_PAGINAS = 6; // v87: relatórios longos renderizam uma página por vez para poupar RAM
 const ANEXO_PDF_MAX_BYTES = 20 * 1024 * 1024; // protege a memória do celular
 const BACKUP_IMPORT_MAX_BYTES = 100 * 1024 * 1024;
 const MAX_LOG_ERROS = 50;
+const SAVE_PENDING_LOCAL_KEY = 'multi_os_save_pending_v118';
+const SAVE_PENDING_DB_KEY = 'diagnostico_pendencias_salvamento_v118';
 const FOTO_MAX_DIM = 1600;
 const FOTO_JPEG_QUALIDADE = 0.72;
 const FOTO_THUMB_MAX_DIM = 420;
@@ -1320,6 +1327,93 @@ async function atualizarProtecaoArmazenamentoConhecido(parcial = {}) {
     } catch (_) {}
 }
 
+
+function lerPendenciasSalvamentoLocal() {
+    try {
+        const bruto = localStorage.getItem(SAVE_PENDING_LOCAL_KEY);
+        const lista = bruto ? JSON.parse(bruto) : [];
+        return Array.isArray(lista) ? lista.filter(x => x && typeof x === 'object') : [];
+    } catch (_) { return []; }
+}
+
+function gravarPendenciasSalvamentoLocal(lista) {
+    try { localStorage.setItem(SAVE_PENDING_LOCAL_KEY, JSON.stringify((Array.isArray(lista) ? lista : []).slice(0, 80))); } catch (_) {}
+}
+
+async function obterPendenciasSalvamento() {
+    const locais = lerPendenciasSalvamentoLocal();
+    let banco = [];
+    try {
+        if (typeof localforage !== 'undefined') {
+            const valor = await localforage.getItem(SAVE_PENDING_DB_KEY);
+            if (Array.isArray(valor)) banco = valor;
+        }
+    } catch (_) {}
+    const mapa = new Map();
+    [...banco, ...locais].forEach(item => {
+        if (!item || typeof item !== 'object') return;
+        const chave = String(item.chave || `${item.documentoId || 'sem-id'}:${item.tipo || 'salvamento'}`);
+        const anterior = mapa.get(chave);
+        if (!anterior || String(item.atualizadoEm || item.data || '') >= String(anterior.atualizadoEm || anterior.data || '')) mapa.set(chave, { ...item, chave });
+    });
+    return [...mapa.values()].sort((a,b) => String(b.atualizadoEm || b.data || '').localeCompare(String(a.atualizadoEm || a.data || ''))).slice(0, 80);
+}
+
+async function persistirPendenciasSalvamento(lista) {
+    const normalizada = (Array.isArray(lista) ? lista : []).slice(0, 80);
+    gravarPendenciasSalvamentoLocal(normalizada);
+    try { if (typeof localforage !== 'undefined') await localforage.setItem(SAVE_PENDING_DB_KEY, normalizada); } catch (_) {}
+    return normalizada;
+}
+
+function identificarOSAtualParaPendencia() {
+    const primeiro = document.querySelector('.os-bloco');
+    const id = primeiro?.getAttribute('data-id');
+    return {
+        documentoId: String(documentoAtualId || ''),
+        osNum: id ? String(getVal('osNum', id) || '').trim() : '',
+        cliente: id ? String(getVal('cliente', id) || '').trim() : ''
+    };
+}
+
+async function registrarPendenciaSalvamento({ documentoId = '', tipo = 'salvamento_oficial', motivo = '', osNum = '', cliente = '' } = {}) {
+    try {
+        const id = String(documentoId || documentoAtualId || 'sem-id');
+        const chave = `${id}:${String(tipo || 'salvamento_oficial')}`;
+        const lista = await obterPendenciasSalvamento();
+        const agora = new Date().toISOString();
+        const existente = lista.find(x => x.chave === chave);
+        const item = {
+            chave, documentoId: id, tipo: String(tipo || 'salvamento_oficial'),
+            osNum: String(osNum || existente?.osNum || '').trim(),
+            cliente: String(cliente || existente?.cliente || '').trim(),
+            motivo: String(motivo || 'Falha de confirmação do salvamento').slice(0, 500),
+            data: existente?.data || agora, atualizadoEm: agora, resolvida: false, resolvidaEm: null
+        };
+        const nova = [item, ...lista.filter(x => x.chave !== chave)].slice(0, 80);
+        await persistirPendenciasSalvamento(nova);
+        return item;
+    } catch (_) { return null; }
+}
+
+async function resolverPendenciasSalvamento(documentoId, tipos = null) {
+    try {
+        const id = String(documentoId || '');
+        if (!id) return false;
+        const filtroTipos = Array.isArray(tipos) ? new Set(tipos.map(String)) : null;
+        const lista = await obterPendenciasSalvamento();
+        let alterou = false;
+        const agora = new Date().toISOString();
+        const nova = lista.map(item => {
+            if (String(item.documentoId || '') !== id || item.resolvida || (filtroTipos && !filtroTipos.has(String(item.tipo || '')))) return item;
+            alterou = true;
+            return { ...item, resolvida: true, resolvidaEm: agora, atualizadoEm: agora };
+        });
+        if (alterou) await persistirPendenciasSalvamento(nova);
+        return alterou;
+    } catch (_) { return false; }
+}
+
 async function registrarErroApp(origem, erro) {
     try {
         if (typeof localforage === 'undefined') return;
@@ -1360,13 +1454,14 @@ async function executarDiagnosticoApp() {
     if (geral) geral.innerHTML = '<strong>Verificando dados locais...</strong><div style="font-size:.72rem;color:var(--app-muted);margin-top:4px">Nenhum dado será apagado durante o diagnóstico.</div>';
     try {
         if (typeof localforage === 'undefined') throw new Error('Armazenamento local indisponível');
-        const [historico, rascunhos, keys, erros, ultimaValidacao, ultimaIntegracaoBh] = await Promise.all([
+        const [historico, rascunhos, keys, erros, ultimaValidacao, ultimaIntegracaoBh, pendenciasSalvamento] = await Promise.all([
             obterHistoricoSalvo(),
             listarRascunhosPersistentes(),
             localforage.keys(),
             localforage.getItem('diagnostico_erros_v68'),
             localforage.getItem('diagnostico_ultima_validacao_v88'),
-            localforage.getItem('diagnostico_ultima_integracao_bh_v94').then(v => v || localforage.getItem('diagnostico_ultima_integracao_bh_v93'))
+            localforage.getItem('diagnostico_ultima_integracao_bh_v94').then(v => v || localforage.getItem('diagnostico_ultima_integracao_bh_v93')),
+            obterPendenciasSalvamento()
         ]);
         const fotosFisicas = keys.filter(k => k.startsWith(MEDIA_PHOTO_PREFIX)).length;
         const pdfsFisicos = keys.filter(k => k.startsWith(MEDIA_PDF_PREFIX)).length;
@@ -1396,6 +1491,8 @@ async function executarDiagnosticoApp() {
         setTxt('diagEstadoAtual', estadoAtual, formularioSujo ? 'diag-warn' : 'diag-ok');
         setTxt('diagConectividade', `${navigator.onLine ? 'Online' : 'Offline'} • Service Worker ${swAtivo ? 'ativo' : 'sem controle'}`, swAtivo ? 'diag-ok' : 'diag-warn');
         setTxt('diagBancoHoras', `${registosBancoHoras.length} lançamento(s) • preenchimento manual com apoio das O.S. por data`, 'diag-ok');
+        const pendenciasAtivas = (Array.isArray(pendenciasSalvamento) ? pendenciasSalvamento : []).filter(p => !p.resolvida);
+        setTxt('diagPendencias', pendenciasAtivas.length ? `${pendenciasAtivas.length} pendência(s) de salvamento` : 'Nenhuma pendência de salvamento', pendenciasAtivas.length ? 'diag-warn' : 'diag-ok');
 
         const listaInt = document.getElementById('diagIntegridadeLista');
         if (listaInt) {
@@ -1413,6 +1510,20 @@ async function executarDiagnosticoApp() {
             listaInt.innerHTML = itens.join('');
         }
 
+        const listaPendencias = document.getElementById('diagPendenciasLista');
+        if (listaPendencias) {
+            if (!pendenciasAtivas.length) {
+                listaPendencias.innerHTML = '<div class="diag-row"><span>Nenhuma pendência de salvamento registrada.</span><strong class="diag-ok">OK</strong></div>';
+            } else {
+                listaPendencias.innerHTML = pendenciasAtivas.slice(0, 12).map(p => {
+                    const tipo = p.tipo === 'protecao_extra' ? 'Proteção extra de KM/assinaturas' : (p.tipo === 'alteracoes_pos_salvamento' ? 'Alterações posteriores ao salvamento' : 'Salvamento oficial');
+                    const identificacao = [p.osNum ? `O.S. ${p.osNum}` : '', p.cliente || ''].filter(Boolean).join(' • ') || 'O.S. atual';
+                    const quando = p.atualizadoEm || p.data;
+                    return `<div class="diag-row"><span><strong>${escapeHTML(tipo)}</strong><br>${escapeHTML(identificacao)}<br><span style="font-size:.7rem;color:var(--app-muted)">${escapeHTML(p.motivo || '')}</span></span><span class="diag-warn">${quando ? escapeHTML(new Date(quando).toLocaleString('pt-BR')) : 'PENDENTE'}</span></div>`;
+                }).join('');
+            }
+        }
+
         const listaErros = document.getElementById('diagErrosLista');
         const errosLista = Array.isArray(erros) ? erros.slice(0, 5) : [];
         if (listaErros) {
@@ -1420,10 +1531,10 @@ async function executarDiagnosticoApp() {
         }
 
         const midiasOk = integridade.ok && integridadeAtual?.ok !== false;
-        const geralOk = midiasOk && swAtivo;
+        const geralOk = midiasOk && swAtivo && pendenciasAtivas.length === 0;
         if (geral) geral.innerHTML = geralOk
             ? '<strong class="diag-ok">✓ Diagnóstico concluído: dados principais íntegros.</strong><div style="font-size:.72rem;color:var(--app-muted);margin-top:4px">Fotos/Blobs referenciados foram verificados sem apagar ou alterar dados.</div>'
-            : `<strong class="${midiasOk ? 'diag-warn' : 'diag-error'}">${midiasOk ? '⚠ Diagnóstico concluído com atenção.' : '⚠ Foram encontradas mídias ausentes.'}</strong><div style="font-size:.72rem;color:var(--app-muted);margin-top:4px">Consulte os detalhes abaixo antes de excluir rascunhos ou dados.</div>`;
+            : `<strong class="${midiasOk ? 'diag-warn' : 'diag-error'}">${!midiasOk ? '⚠ Foram encontradas mídias ausentes.' : (pendenciasAtivas.length ? '⚠ Há pendências de salvamento para conferir.' : '⚠ Diagnóstico concluído com atenção.')}</strong><div style="font-size:.72rem;color:var(--app-muted);margin-top:4px">Consulte os detalhes abaixo; o diagnóstico não apaga nem altera relatórios.</div>`;
 
         ultimoResumoDiagnostico = [
             `Multi-OS Pro v${APP_VERSION}`,
@@ -1433,6 +1544,7 @@ async function executarDiagnosticoApp() {
             `O.S.: ${historico.length} | Rascunhos: ${rascunhos.length}`,
             `Blobs: ${fotosFisicas} fotos | ${pdfsFisicos} PDFs`,
             `Integridade atual: ${integridadeAtual?.protegidas || 0}/${integridadeAtual?.total || 0} | Histórico/rascunhos: ${integridade.protegidas}/${integridade.total} | faltantes: ${integridade.faltantes.length + (integridadeAtual?.faltantes?.length || 0)}`,
+            `Pendências de salvamento: ${pendenciasAtivas.length}`,
             `Erros recentes: ${errosLista.length}`
         ].join('\n');
     } catch (e) {
@@ -2037,7 +2149,8 @@ async function limparMidiasRemovidasDoDocumento(documentoAnterior, documentoNovo
 }
 
 async function prepararDocumentoParaBackup(doc) {
-    const copia = typeof structuredClone === 'function' ? structuredClone(doc) : JSON.parse(JSON.stringify(doc));
+    const docCompleto = await completarDadosCriticosDocumento(doc);
+    const copia = typeof structuredClone === 'function' ? structuredClone(docCompleto) : JSON.parse(JSON.stringify(docCompleto));
     if (!Array.isArray(copia?.ordens)) return copia;
     for (const ordem of copia.ordens) {
         if (Array.isArray(ordem.fotos)) {
@@ -2072,6 +2185,90 @@ function dependenciasPdfDisponiveis(incluirPdfJs = false) {
 
 function dataUrlImagemSegura(valor) {
     return typeof valor === 'string' && /^data:image\/(?:png|jpe?g|webp);base64,[a-z0-9+/=\r\n]+$/i.test(valor);
+}
+
+function chaveDadosCriticosDocumento(id) {
+    return idLocalSeguro(String(id || '')) ? `${CRITICAL_DOC_PREFIX}${id}` : null;
+}
+
+function extrairDadosCriticosDocumento(doc) {
+    return {
+        id: String(doc?.id || ''),
+        placaVeiculo: String(doc?.placaVeiculo || '').trim().toUpperCase(),
+        totalKm: String(doc?.totalKm || '').trim(),
+        assinaturaTecnico: dataUrlImagemSegura(doc?.assinaturaTecnico) ? doc.assinaturaTecnico : null,
+        assinaturaCliente: dataUrlImagemSegura(doc?.assinaturaCliente) ? doc.assinaturaCliente : null,
+        dataAtualizacao: String(doc?.dataAtualizacao || '')
+    };
+}
+
+function dadosCriticosIguais(a, b) {
+    const x = extrairDadosCriticosDocumento(a);
+    const y = extrairDadosCriticosDocumento(b);
+    return x.id === y.id
+        && x.placaVeiculo === y.placaVeiculo
+        && x.totalKm === y.totalKm
+        && x.assinaturaTecnico === y.assinaturaTecnico
+        && x.assinaturaCliente === y.assinaturaCliente;
+}
+
+async function salvarSnapshotCriticoDocumento(doc) {
+    if (typeof localforage === 'undefined') throw new Error('Armazenamento indisponível para proteger KM/assinaturas.');
+    const chave = chaveDadosCriticosDocumento(doc?.id);
+    if (!chave) throw new Error('ID inválido para proteger KM/assinaturas.');
+    const snapshot = extrairDadosCriticosDocumento(doc);
+    snapshot.salvoEm = new Date().toISOString();
+    await localforage.setItem(chave, snapshot);
+    const confirmado = await localforage.getItem(chave);
+    if (!confirmado || !dadosCriticosIguais(snapshot, confirmado)) {
+        throw new Error('A confirmação de KM/assinaturas falhou.');
+    }
+    return snapshot;
+}
+
+async function completarDadosCriticosDocumento(doc) {
+    if (!doc || typeof doc !== 'object') return doc;
+    const completo = { ...doc };
+    const fontes = [];
+    if (typeof localforage !== 'undefined' && idLocalSeguro(String(doc.id || ''))) {
+        const chave = chaveDadosCriticosDocumento(doc.id);
+        let snapshot = null;
+        try {
+            snapshot = chave ? await localforage.getItem(chave) : null;
+            if (snapshot) fontes.push(snapshot);
+        } catch (_) {}
+
+        // Se já existe snapshot v117, ele é a referência oficial inclusive para campos
+        // deliberadamente limpos. Fontes legadas só entram quando ainda não há snapshot.
+        if (!snapshot) {
+            try {
+                const draft = await localforage.getItem(`draft_doc_${doc.id}`);
+                if (draft?.id === doc.id) fontes.push(draft);
+            } catch (_) {}
+            try {
+                const legado = await localforage.getItem('draft_os');
+                if (String(legado?.id || '') === String(doc.id)) fontes.push(legado);
+            } catch (_) {}
+            try {
+                const backupLegado = await localforage.getItem('historico_os_backup_pre_meta_v66');
+                if (Array.isArray(backupLegado)) {
+                    const antigo = backupLegado.find(item => String(item?.id || '') === String(doc.id));
+                    if (antigo) fontes.push(antigo);
+                }
+            } catch (_) {}
+        }
+    }
+
+    for (const fonte of fontes) {
+        if (!completo.placaVeiculo && fonte?.placaVeiculo) completo.placaVeiculo = fonte.placaVeiculo;
+        if (!completo.totalKm && fonte?.totalKm) completo.totalKm = fonte.totalKm;
+        if (!dataUrlImagemSegura(completo.assinaturaTecnico) && dataUrlImagemSegura(fonte?.assinaturaTecnico)) completo.assinaturaTecnico = fonte.assinaturaTecnico;
+        if (!dataUrlImagemSegura(completo.assinaturaCliente) && dataUrlImagemSegura(fonte?.assinaturaCliente)) completo.assinaturaCliente = fonte.assinaturaCliente;
+    }
+    if (!completo.totalKm && (completo.kmSaida || completo.kmChegada)) {
+        completo.totalKm = calcularKmTotalLegado(completo.kmSaida, completo.kmChegada);
+    }
+    return completo;
 }
 
 function dataUrlPdfSegura(valor) {
@@ -2467,6 +2664,7 @@ function importarBackupJSON(event) {
             const novoHistorico = [...historicoAnterior];
             for (const doc of normalizado.historicoOS) {
                 await localforage.setItem(`os_doc_${doc.id}`, doc);
+                if (typeof salvarSnapshotCriticoDocumento === 'function') await salvarSnapshotCriticoDocumento(doc);
                 const meta = gerarMetadadosResumo(doc); const idx = novoHistorico.findIndex(m => m.id === doc.id);
                 if(idx >= 0) novoHistorico[idx] = meta; else novoHistorico.unshift(meta);
             }
@@ -2577,6 +2775,8 @@ async function apagarDocumentoDefinitivo(id) {
                 }
             }
             await localforage.removeItem(`trash_os_doc_${id}`);
+            const chaveCritica = typeof chaveDadosCriticosDocumento === 'function' ? chaveDadosCriticosDocumento(id) : null;
+            if (chaveCritica) await localforage.removeItem(chaveCritica);
         } catch(e) { await localforage.setItem('lixeira_os', lix); throw e; }
         await carregarLixeira(); mostrarToast('OS excluída definitivamente.'); agendarLimpezaMidiasOrfas(800);
     } catch(e) { console.error(e); mostrarToast('Falha ao excluir definitivamente. A entrada da lixeira foi preservada quando possível.', true); }
@@ -2755,6 +2955,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     if(formOs) {
         formOs.addEventListener('input', () => {
             if (!restaurandoDocumento) marcarFormularioAlterado();
+        });
+    }
+    const kmTotalCampo = document.getElementById('kmTotal');
+    if (kmTotalCampo) {
+        kmTotalCampo.addEventListener('input', () => {
+            if (!restaurandoDocumento) kmTotalAlteradoPeloUsuario = true;
         });
     }
 
@@ -4233,6 +4439,7 @@ function recolherDadosDoFormulario() {
 
 async function restaurarDadosParaFormulario(doc) {
     if (!validarEstruturaDocumento(doc)) throw new Error('Documento inválido para restauração.');
+    if (typeof completarDadosCriticosDocumento === 'function') doc = await completarDadosCriticosDocumento(doc);
     cancelarAutoSavePendente();
     restaurandoDocumento = true;
     formularioSujo = false;
@@ -4251,12 +4458,27 @@ async function restaurarDadosParaFormulario(doc) {
         if (kmTotalEl && !kmTotalEl.value) kmTotalEl.value = calcularKmTotalLegado(doc.kmSaida, doc.kmChegada);
         atualizarTotalKm();
         await switchTab('novaOs');
-        await new Promise(resolve => setTimeout(resolve, 100));
-        if (document.getElementById('canvasTecnico') && padTecnico && dataUrlImagemSegura(doc.assinaturaTecnico)) await carregarAssinaturaPad(padTecnico, doc.assinaturaTecnico);
-        if (document.getElementById('canvasCliente') && padCliente && dataUrlImagemSegura(doc.assinaturaCliente)) {
+        await new Promise(resolve => setTimeout(resolve, 120));
+
+        // v117: dimensiona primeiro e só depois restaura a assinatura.
+        // Evita que um resize tardio do Android limpe o desenho recém-carregado.
+        const canvasTecRestauro = document.getElementById('canvasTecnico');
+        const canvasCliRestauro = document.getElementById('canvasCliente');
+        if (canvasTecRestauro && padTecnico) resizeCanvasSeguro(canvasTecRestauro, padTecnico, true);
+        if (canvasCliRestauro && padCliente) resizeCanvasSeguro(canvasCliRestauro, padCliente, true);
+
+        if (canvasTecRestauro && padTecnico && dataUrlImagemSegura(doc.assinaturaTecnico)) {
+            await carregarAssinaturaPad(padTecnico, doc.assinaturaTecnico);
+            if (padTecnico.isEmpty()) await carregarAssinaturaPad(padTecnico, doc.assinaturaTecnico);
+        }
+        if (canvasCliRestauro && padCliente && dataUrlImagemSegura(doc.assinaturaCliente)) {
             await carregarAssinaturaPad(padCliente, doc.assinaturaCliente);
+            if (padCliente.isEmpty()) await carregarAssinaturaPad(padCliente, doc.assinaturaCliente);
             bloquearEdicao();
         }
+        kmTotalAlteradoPeloUsuario = false;
+        assinaturaTecnicoAlteradaPeloUsuario = false;
+        assinaturaClienteAlteradaPeloUsuario = false;
         atualizarVisibilidadeCamposPorBloco();
         formularioSujo = false;
         void atualizarEstadoSalvamentoAtual();
@@ -4349,6 +4571,9 @@ async function confirmarAssinaturaExpandida() {
     }
     fecharModalAssinatura(true);
     assinaturaAbertaPeloPreview = false;
+    if (alvoConfirmado === 'tecnico' && typeof assinaturaTecnicoAlteradaPeloUsuario !== 'undefined') assinaturaTecnicoAlteradaPeloUsuario = true;
+    if (alvoConfirmado === 'cliente' && typeof assinaturaClienteAlteradaPeloUsuario !== 'undefined') assinaturaClienteAlteradaPeloUsuario = true;
+    if (typeof marcarFormularioAlterado === 'function') marcarFormularioAlterado();
     // Na pré-visualização a assinatura aparece no mesmo instante em que o modal fecha.
     // O salvamento e a sincronização do PDF continuam sem bloquear a leitura do cliente.
     if (veioDoPreview) aplicarAssinaturaVisualImediataPreview(alvoConfirmado);
@@ -4362,7 +4587,14 @@ function toggleLock(locked) {
 }
 function bloquearEdicao() { toggleLock(true); mostrarToast('Formulário selado pela Assinatura do Cliente.'); }
 function desbloquearEdicao() { toggleLock(false); }
-function limparAssinatura(pad, isCliente = false) { if(pad) pad.clear(); if(isCliente) desbloquearEdicao(); autoSalvarRascunho(); }
+function limparAssinatura(pad, isCliente = false) {
+    if (pad) pad.clear();
+    if (pad === padTecnico && typeof assinaturaTecnicoAlteradaPeloUsuario !== 'undefined') assinaturaTecnicoAlteradaPeloUsuario = true;
+    if ((pad === padCliente || isCliente) && typeof assinaturaClienteAlteradaPeloUsuario !== 'undefined') assinaturaClienteAlteradaPeloUsuario = true;
+    if (isCliente) desbloquearEdicao();
+    if (typeof marcarFormularioAlterado === 'function') marcarFormularioAlterado();
+    autoSalvarRascunho();
+}
 
 async function switchTab(tabId) {
     document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden')); 
@@ -4392,6 +4624,9 @@ async function iniciarNovaOS(forcarDescartarRascunho = false) {
         if (forcarDescartarRascunho && typeof localforage !== 'undefined') await removerRascunhoPersistente(idAnterior);
         if (document.getElementById('buscaHistorico')) document.getElementById('buscaHistorico').value = '';
         formularioSujo = false;
+        kmTotalAlteradoPeloUsuario = false;
+        assinaturaTecnicoAlteradaPeloUsuario = false;
+        assinaturaClienteAlteradaPeloUsuario = false;
         atualizarIndicadorRascunho('Nova O.S. — ainda não salva', 'edicao');
         atualizarIndicadorIntegridadeMidias({ ok:true, total:0, protegidas:0, faltantes:[] });
         ultimoResultadoIntegridadeMidias = null; ultimaVerificacaoMidiasTs = 0;
@@ -4886,23 +5121,41 @@ function validarCamposObrigatorios() {
 }
 
 async function salvarDocumento(silencioso = false) {
+    const completarCriticos = typeof completarDadosCriticosDocumento === 'function' ? completarDadosCriticosDocumento : async (doc) => doc;
+    const criticosIguais = typeof dadosCriticosIguais === 'function' ? dadosCriticosIguais : () => true;
+    const salvarCriticos = typeof salvarSnapshotCriticoDocumento === 'function' ? salvarSnapshotCriticoDocumento : async () => true;
+    const registrarPendenciaFn = typeof registrarPendenciaSalvamento === 'function' ? registrarPendenciaSalvamento : async () => null;
+    const resolverPendenciasFn = typeof resolverPendenciasSalvamento === 'function' ? resolverPendenciasSalvamento : async () => false;
+    const chaveCriticaFn = typeof chaveDadosCriticosDocumento === 'function' ? chaveDadosCriticosDocumento : () => null;
+    const imagemSeguraFn = typeof dataUrlImagemSegura === 'function'
+        ? dataUrlImagemSegura
+        : (v) => typeof v === 'string' && /^data:image\//i.test(v);
     const btnSalvar = document.getElementById('btnSalvarOs');
     if (!silencioso && btnSalvar && btnSalvar.disabled) return false;
     cancelarAutoSavePendente();
     if (!silencioso && btnSalvar) btnSalvar.disabled = true;
 
     if (!silencioso) {
-        if (typeof localforage === 'undefined') { mostrarToast('Armazenamento local indisponível. Não foi possível proteger o trabalho.', true); if (btnSalvar) btnSalvar.disabled = false; return false; }
+        if (typeof localforage === 'undefined') {
+            const ref = typeof identificarOSAtualParaPendencia === 'function' ? identificarOSAtualParaPendencia() : { documentoId: String(documentoAtualId || '') };
+            await registrarPendenciaFn({ ...ref, tipo:'salvamento_oficial', motivo:'Armazenamento local indisponível no momento do salvamento.' });
+            mostrarToast('Armazenamento local indisponível. A ocorrência foi registrada no Diagnóstico.', true); if (btnSalvar) btnSalvar.disabled = false; return false;
+        }
         const rascunhoProtegido = await protegerRascunhoAtualAntesDeValidar();
-        if (!rascunhoProtegido) { mostrarToast('Não foi possível proteger o rascunho antes de salvar. O salvamento foi cancelado por segurança.', true); if (btnSalvar) btnSalvar.disabled = false; return false; }
+        if (!rascunhoProtegido) {
+            const ref = typeof identificarOSAtualParaPendencia === 'function' ? identificarOSAtualParaPendencia() : { documentoId: String(documentoAtualId || '') };
+            await registrarPendenciaFn({ ...ref, tipo:'salvamento_oficial', motivo:'Não foi possível proteger o rascunho antes do salvamento oficial.' });
+            mostrarToast('Não foi possível confirmar o salvamento agora. A ocorrência foi registrada no Diagnóstico.', true); if (btnSalvar) btnSalvar.disabled = false; return false;
+        }
     }
 
     salvamentoManualEmAndamento = true;
     if (!silencioso && !validarCamposObrigatorios()) { salvamentoManualEmAndamento = false; if (btnSalvar) btnSalvar.disabled = false; return false; }
     if (typeof localforage === 'undefined') { if(!silencioso) mostrarToast('Armazenamento local indisponível.', true); if (btnSalvar) btnSalvar.disabled = false; salvamentoManualEmAndamento = false; return false; }
     const revisaoInicio = Number(revisaoFormulario || 0);
-    let dados = null; let documentoAnterior = null; let historicoAnterior = null;
+    let dados = null; let documentoAnterior = null; let historicoAnterior = null; let snapshotCriticoAnterior = null;
     let salvamentoConfirmado = false;
+    let protecaoCriticaPendente = false;
     try {
         await aguardarAssinaturas();
         await aprenderPecasDaOS();
@@ -4911,13 +5164,41 @@ async function salvarDocumento(silencioso = false) {
         ultimoResultadoIntegridadeMidias = integridadeMidias; ultimaVerificacaoMidiasTs = Date.now(); atualizarIndicadorIntegridadeMidias(integridadeMidias);
         if (!integridadeMidias.ok) throw new Error(`Salvamento oficial cancelado: ${integridadeMidias.faltantes[0] || 'há mídia ausente'}. O rascunho foi preservado.`);
         documentoAnterior = await localforage.getItem(`os_doc_${dados.id}`);
+        const documentoAnteriorCompleto = documentoAnterior ? await completarCriticos(documentoAnterior) : null;
+        const chaveCritica = chaveCriticaFn(dados.id);
+        snapshotCriticoAnterior = chaveCritica ? await localforage.getItem(chaveCritica) : null;
+
+        // Se a tela perdeu visualmente um campo crítico durante a restauração, não apaga
+        // silenciosamente o valor oficial anterior. A limpeza só vale quando foi ação explícita.
+        if (!dados.totalKm && documentoAnteriorCompleto?.totalKm && !(typeof kmTotalAlteradoPeloUsuario !== 'undefined' && kmTotalAlteradoPeloUsuario)) dados.totalKm = documentoAnteriorCompleto.totalKm;
+        if (!imagemSeguraFn(dados.assinaturaTecnico) && imagemSeguraFn(documentoAnteriorCompleto?.assinaturaTecnico) && !(typeof assinaturaTecnicoAlteradaPeloUsuario !== 'undefined' && assinaturaTecnicoAlteradaPeloUsuario)) {
+            dados.assinaturaTecnico = documentoAnteriorCompleto.assinaturaTecnico;
+        }
+        if (!imagemSeguraFn(dados.assinaturaCliente) && imagemSeguraFn(documentoAnteriorCompleto?.assinaturaCliente) && !(typeof assinaturaClienteAlteradaPeloUsuario !== 'undefined' && assinaturaClienteAlteradaPeloUsuario)) {
+            dados.assinaturaCliente = documentoAnteriorCompleto.assinaturaCliente;
+        }
+
         historicoAnterior = await obterHistoricoSalvo();
-        await aplicarIntegridadeDocumento(dados, documentoAnterior?.integridade || null);
+        await aplicarIntegridadeDocumento(dados, documentoAnteriorCompleto?.integridade || null);
         await localforage.setItem(`os_doc_${dados.id}`, dados);
 
         const documentoConfirmado = await localforage.getItem(`os_doc_${dados.id}`);
         if (!documentoConfirmado || String(documentoConfirmado.id || '') !== String(dados.id) || !Array.isArray(documentoConfirmado.ordens) || documentoConfirmado.ordens.length !== dados.ordens.length) {
             throw new Error('A verificação do documento salvo falhou.');
+        }
+        if (!criticosIguais(dados, documentoConfirmado)) {
+            throw new Error('A O.S. foi gravada, mas KM/assinaturas não passaram na confirmação. O salvamento foi revertido.');
+        }
+        // v118: a cópia redundante é proteção extra. Se ela falhar, o documento principal
+        // confirmado continua válido e o trabalho de campo não é bloqueado.
+        try {
+            await salvarCriticos(documentoConfirmado);
+        } catch (erroCritico) {
+            protecaoCriticaPendente = true;
+            console.warn('O.S. principal confirmada, mas a proteção redundante de KM/assinaturas ficou pendente:', erroCritico);
+            registrarErroApp('snapshotCriticoPendente', erroCritico);
+            const ref = typeof identificarOSAtualParaPendencia === 'function' ? identificarOSAtualParaPendencia() : { documentoId: String(dados.id || '') };
+            await registrarPendenciaFn({ ...ref, documentoId:String(dados.id || ref.documentoId || ''), tipo:'protecao_extra', motivo:erroCritico?.message || 'Cópia redundante de KM/assinaturas pendente.' });
         }
 
         const historicoMeta = [...historicoAnterior]; const meta = gerarMetadadosResumo(dados);
@@ -4940,13 +5221,34 @@ async function salvarDocumento(silencioso = false) {
             try { await salvarRascunhoPersistente(recolherDadosDoFormulario(), true); }
             catch (e) { console.error('Falha ao reproteger edição feita durante o salvamento:', e); registrarErroApp('reprotegerEdicaoDuranteSalvar', e); }
             atualizarIndicadorRascunho('O.S. salva; alterações posteriores protegidas em rascunho', 'rascunho');
-            if(!silencioso) mostrarToast('A O.S. foi salva, mas houve nova edição durante o processo. As alterações mais recentes ficaram protegidas em rascunho.', true);
+            const ref = typeof identificarOSAtualParaPendencia === 'function' ? identificarOSAtualParaPendencia() : { documentoId: String(dados?.id || documentoAtualId || '') };
+            await registrarPendenciaFn({ ...ref, documentoId:String(dados?.id || ref.documentoId || ''), tipo:'alteracoes_pos_salvamento', motivo:'Houve edição durante o salvamento; as alterações mais recentes ficaram apenas no rascunho.' });
+            if(!silencioso) mostrarToast('A O.S. foi salva, mas há alterações posteriores em rascunho. A pendência ficou registrada no Diagnóstico.', true);
             return false;
         }
 
         formularioSujo = false;
-        atualizarIndicadorRascunho(`O.S. salva no Histórico: ${new Date().toLocaleTimeString('pt-BR')}`, 'historico');
-        if(!silencioso) mostrarToast('O.S. salva e confirmada no Histórico!');
+        if (typeof kmTotalAlteradoPeloUsuario !== 'undefined') kmTotalAlteradoPeloUsuario = false;
+        if (typeof assinaturaTecnicoAlteradaPeloUsuario !== 'undefined') assinaturaTecnicoAlteradaPeloUsuario = false;
+        if (typeof assinaturaClienteAlteradaPeloUsuario !== 'undefined') assinaturaClienteAlteradaPeloUsuario = false;
+        await resolverPendenciasFn(String(dados.id || ''), ['salvamento_oficial','alteracoes_pos_salvamento']);
+        if (!protecaoCriticaPendente) await resolverPendenciasFn(String(dados.id || ''), ['protecao_extra']);
+        atualizarIndicadorRascunho(protecaoCriticaPendente
+            ? 'O.S. salva no Histórico — proteção extra pendente'
+            : `O.S. salva no Histórico: ${new Date().toLocaleTimeString('pt-BR')}`, 'historico');
+        if(!silencioso) {
+            if (protecaoCriticaPendente) mostrarToast('O.S. salva no Histórico. A cópia extra de KM/assinaturas ficou pendente e será tentada novamente.', true);
+            else mostrarToast('O.S. salva e confirmada no Histórico!');
+        }
+        if (protecaoCriticaPendente) {
+            setTimeout(() => {
+                try {
+                    void salvarCriticos(dados)
+                        .then(() => resolverPendenciasFn(String(dados.id || ''), ['protecao_extra']))
+                        .catch(e => registrarErroApp('retrySnapshotCritico', e));
+                } catch (_) {}
+            }, 1200);
+        }
         void solicitarPersistenciaArmazenamento();
         void atualizarProtecaoArmazenamentoConhecido({ dadosEsperados:true, historicoCount:historicoMeta.length });
 
@@ -4961,9 +5263,18 @@ async function salvarDocumento(silencioso = false) {
         if (!salvamentoConfirmado && dados && historicoAnterior) {
             try {
                 if (documentoAnterior === null || documentoAnterior === undefined) await localforage.removeItem(`os_doc_${dados.id}`); else await localforage.setItem(`os_doc_${dados.id}`, documentoAnterior);
+                const chaveCriticaRollback = chaveCriticaFn(dados.id);
+                if (chaveCriticaRollback) {
+                    if (snapshotCriticoAnterior === null || snapshotCriticoAnterior === undefined) await localforage.removeItem(chaveCriticaRollback);
+                    else await localforage.setItem(chaveCriticaRollback, snapshotCriticoAnterior);
+                }
                 await localforage.setItem('historico_os', historicoAnterior);
             } catch (rollbackErr) { console.error('Falha no rollback do salvamento:', rollbackErr); registrarErroApp('rollbackSalvarDocumento', rollbackErr); }
         }
+        try {
+            const ref = typeof identificarOSAtualParaPendencia === 'function' ? identificarOSAtualParaPendencia() : { documentoId: String(dados?.id || documentoAtualId || '') };
+            await registrarPendenciaFn({ ...ref, documentoId:String(dados?.id || ref.documentoId || documentoAtualId || ''), tipo:'salvamento_oficial', motivo:e?.message || 'Falha ao confirmar O.S. no Histórico.' });
+        } catch (_) {}
         if(!silencioso) {
             atualizarIndicadorRascunho('Rascunho preservado; O.S. não confirmada no Histórico', 'rascunho');
             mostrarToast(`Não foi possível confirmar a O.S. no Histórico. O rascunho foi preservado. ${e?.message || ''}`.trim(), true);
@@ -5896,15 +6207,21 @@ function fecharModalPartilhaPdf() {
 
 async function gerarPDFConsolidado() {
     const btn = document.getElementById('btnGerarPdf'); const btnTxt = document.getElementById('btnTxt'); if(btn.disabled) return;
+    let salvoOficialmente = false;
     try {
         btn.disabled = true; btnTxt.innerText = "A SALVAR...";
-        if(!await salvarDocumento(false)) { btn.disabled = false; btnTxt.innerText = "Gerar PDF & Partilhar"; return; }
+        salvoOficialmente = await salvarDocumento(false);
+        // Não cria um segundo fluxo para o técnico: o mesmo botão continua gerando o PDF.
+        // Campos obrigatórios e mídias ausentes ainda são bloqueios reais do próprio relatório.
+        if (!salvoOficialmente && !validarCamposObrigatorios()) return;
+        btnTxt.innerText = "A GERAR PDF...";
         const bytesPdfFinal = await construirPDFBytes(atualizarProgressoPDF);
         const pId = document.querySelector('.os-bloco').getAttribute('data-id'); const pOs = getVal('osNum', pId).trim(); const pCliente = getVal('cliente', pId).trim();
         const nomeFicheiro = `${pOs.replace(/[^a-z0-9]/gi, '_')}_${pCliente.replace(/[^a-z0-9]/gi, '_')}.pdf`;
         const blob = new Blob([bytesPdfFinal], { type: 'application/pdf' });
         prepararPdfParaPartilha(blob, nomeFicheiro, pOs, pCliente);
-        mostrarToast('PDF pronto para partilhar.');
+        if (salvoOficialmente) mostrarToast('PDF pronto para partilhar.');
+        else mostrarToast('PDF pronto para partilhar. Há uma pendência de salvamento registrada no Diagnóstico.', true);
     } catch (err) {
         console.error(err); registrarErroApp('gerarPDFConsolidado', err);
         mostrarToast(err.message || 'Erro ao gerar.', true);
